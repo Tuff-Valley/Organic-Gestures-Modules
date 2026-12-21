@@ -22,6 +22,7 @@
 # ========================================================================
 
 import logging
+import math
 import os
 import time
 from collections.abc import Callable
@@ -104,7 +105,10 @@ class FaceLandmarksDetection:
 
         ### Fase di esecuzione
         if self._face_landmarker is not None:
-            self._face_landmarker.detect_async(mp_image, frame_timestamp_ms)
+            self._face_landmarker.detect_async(
+                mp_image,
+                frame_timestamp_ms
+            )
 
     def _mediapipe_callback(
         self,
@@ -118,7 +122,11 @@ class FaceLandmarksDetection:
             return
 
         # Controllo se la telecamera ha trovato almeno un volto
-        if not result.face_landmarks:
+        if (
+            not result.face_landmarks
+            or not result.facial_transformation_matrixes
+            or not result.face_blendshapes
+        ):
             return
 
         # Ottenimento dati sulla dimensione dell'immagine
@@ -127,17 +135,40 @@ class FaceLandmarksDetection:
         # Vengono salvati i dati in merito alla prima faccia trovata da MediaPipe (478 oggetti NormalizedLandmark)
         face_landmarks = result.face_landmarks[0]
 
+        # Salvataggio della matrice 4x4 output del PnP interno di mediapipe
+        facial_matrix = result.facial_transformation_matrixes[0]
+
+        # pnp00 = float(facial_matrix[0, 0])
+        pnp01 = float(facial_matrix[0, 1])
+        pnp02 = float(facial_matrix[0, 2])
+
+        # pnp10 = float(facial_matrix[1, 0])
+        pnp11 = float(facial_matrix[1, 1])
+        pnp12 = float(facial_matrix[1, 2])
+
+        # pnp20 = float(facial_matrix[2, 0])
+        # pnp21 = float(facial_matrix[2, 1])
+        pnp22 = float(facial_matrix[2, 2])
+
+        pnp03 = float(facial_matrix[0, 3])
+        pnp13 = float(facial_matrix[1, 3])
+        pnp23 = float(facial_matrix[2, 3])
+
+        # Salvataggio dei 52 valori blendshape facciali ottenuti da una rete neurale di mediapipe
+        face_blendshapes = result.face_blendshapes[0]
+
         self.frame_data = FrameData(
             landmarks = face_landmarks,
             frame_height = height,
             frame_width = width,
             timestamp_ms = timestamp_ms,
 
-            # TODO: Aggiungere i calcoli PnP per passare dati veri
-            face_pitch = 0.0,
-            face_yaw = 0.0,
-            face_roll = 0.0,
-            face_translation = 0.0
+            face_pitch = math.degrees(math.atan2(-pnp12, math.hypot(pnp02, pnp22))),
+            face_yaw = math.degrees(math.atan2(pnp02, pnp22)),
+            face_roll = math.degrees(math.atan2(pnp01, pnp11)),
+            face_translation_x = pnp03,
+            face_translation_y = pnp13,
+            face_translation_z = pnp23
         )
 
         if self._is_calibrating and self._calib_start_time is None:
@@ -194,6 +225,8 @@ class FaceLandmarksDetection:
                 running_mode=RunningMode.LIVE_STREAM,
                 num_faces=1,
                 result_callback=self._mediapipe_callback,
+                output_facial_transformation_matrixes=True,
+                output_face_blendshapes=True
             )
         )
 

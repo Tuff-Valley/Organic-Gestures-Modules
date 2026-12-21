@@ -32,7 +32,10 @@ class FrameData:
     frame_height: int
     frame_width: int
     timestamp_ms: int
+
     face_pitch: float
     face_yaw: float
     face_roll: float
-    face_translation: float
+    face_translation_x: float
+    face_translation_y: float
+    face_translation_z: float

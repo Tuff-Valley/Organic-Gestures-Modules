@@ -2,6 +2,7 @@
 .venv/
 __pycache__/
 .zed/
+.agents/
 
 # Documenti interni e file di test
 appunti.txt
