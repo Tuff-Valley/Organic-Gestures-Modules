@@ -155,7 +155,7 @@ class FaceLandmarksDetection:
         pnp23 = float(facial_matrix[2, 3])
 
         # Salvataggio dei 52 valori blendshape facciali ottenuti da una rete neurale di mediapipe
-        face_blendshapes = result.face_blendshapes[0]
+        # TODO: face_blendshapes = result.face_blendshapes[0]
 
         self.frame_data = FrameData(
             landmarks = face_landmarks,

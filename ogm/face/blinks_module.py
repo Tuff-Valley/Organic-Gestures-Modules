@@ -32,6 +32,7 @@ from ogm.actions import ActionsContext, BlinkAction
 
 from ..frame_data import FrameData
 from ..modules_base import Module
+from ogm import frame_data
 
 log: logging.Logger = logging.getLogger(f"OGM.{__name__}")
 
@@ -80,31 +81,44 @@ class BlinksModule(Module):
         self._raw_sx_ear: float = 0.0
         self._raw_dx_ear: float = 0.0
 
-        # Valori EAR ottimizzati (post-EMA) del frame corrente
+        # Valori EAR post-EMA del frame corrente
         self._post_ema_sx_ear: float = 0.0
         self._post_ema_dx_ear: float = 0.0
 
-        # Valori EAR ottimizzati (post-EMA) del frame precedente
+        # Valori EAR completamente ottimizzati del frame corrente
+        self._final_sx_ear: float = 0.0
+        self._final_dx_ear: float = 0.0
+
+        # Valori EAR completamente ottimizzati del frame precedente
         self._previous_left_ear: float | None = None
         self._previous_right_ear: float | None = None
 
         # Soglie di apertura degli occhi di default
-        self._base_left_ear_threshold: float = base_left_ear_threshold
-        self._base_right_ear_threshold: float = base_right_ear_threshold
+        self._base_sx_ear_threshold: float = base_left_ear_threshold
+        self._base_dx_ear_threshold: float = base_right_ear_threshold
         self._calibration_threshold_ratio: float = calibration_threshold_ratio
 
         # Soglie di apertura degli occhi dinamica (si ribilancia a ogni frame se necessario)
-        self._current_left_ear_threshold: float = self._base_left_ear_threshold
-        self._current_right_ear_threshold: float = self._base_right_ear_threshold
+        self._current_left_ear_threshold: float = self._base_sx_ear_threshold
+        self._current_right_ear_threshold: float = self._base_dx_ear_threshold
 
         # Soglia minima e massima per considerare il battito di palpebre volontario
         self._min_blink_time_threshold: int = min_blink_time_threshold
         self._max_blink_time_threshold: int = max_blink_time_threshold
 
-        # Variabili di conteggio e somma per la calibrazione degli occhi
-        self._sum_left_ear: float = 0.0
-        self._sum_right_ear: float = 0.0
-        self._count_ear: int = 0
+        # Variabili per la mediana di calibrazione degli occhi
+        self._sx_ear_calib_values: list[float] = []
+        self._dx_ear_calib_values: list[float] = []
+
+        self._pitch_calib_values: list[float] = []
+        self._yaw_calib_values: list[float] = []
+        self._roll_calib_values: list[float] = []
+
+        self._pitch_baseline: float = 0.0
+        self._yaw_baseline: float = 0.0
+        self._roll_baseline: float = 0.0
+
+        self._calib_counter: int = 0
 
         # Tolleranza della differenza di tipo EAR accettabile affinché si possa distinguere un occhio chiuso involontariamente
         # per il tiraggio della pelle nel tentativo di chiuderne uno solo
@@ -144,30 +158,63 @@ class BlinksModule(Module):
 
     @override
     def _calibration(self, frame_data: FrameData) -> None:
-        self._sum_left_ear += self._raw_sx_ear
-        self._sum_right_ear += self._raw_dx_ear
-        self._count_ear += 1
+        self._sx_ear_calib_values.append(self._raw_sx_ear)
+        self._dx_ear_calib_values.append(self._raw_dx_ear)
+
+        self._pitch_calib_values.append(frame_data.face_pitch)
+        self._yaw_calib_values.append(frame_data.face_yaw)
+        self._roll_calib_values.append(frame_data.face_roll)
+
+        self._calib_counter += 1
+
+    def _trimmed_mean(self, values: list[float], trim: float = 0.2) -> float:
+        values = sorted(values)
+        length: int = len(values)
+        trimmed_length: int = length - int(length * trim)
+        values = values[
+            int(length * trim)
+            : trimmed_length
+        ]
+        return sum(values) / len(values)
 
     @override
     def _get_calibration_data(self) -> dict[str, float]:
-        if self._count_ear > 0:
-            avg_left_ear: float = self._sum_left_ear / self._count_ear
-            avg_right_ear: float = self._sum_right_ear / self._count_ear
+        if self._calib_counter > 0:
+            trim_ratio: float = 0.2
 
-            self._base_left_ear_threshold = (
-                avg_left_ear * self._calibration_threshold_ratio
-            )
-            self._base_right_ear_threshold = (
-                avg_right_ear * self._calibration_threshold_ratio
+            # Mediana EAR Sinistro
+            self._base_sx_ear_threshold = (
+                self._trimmed_mean(values=self._sx_ear_calib_values, trim=trim_ratio)
+                * self._calibration_threshold_ratio
             )
 
-        self._sum_left_ear = 0.0
-        self._sum_right_ear = 0.0
-        self._count_ear = 0
+            # Mediana EAR Destro
+            self._base_dx_ear_threshold = (
+                self._trimmed_mean(values=self._dx_ear_calib_values, trim=trim_ratio)
+                * self._calibration_threshold_ratio
+            )
+
+            # Mediana Pitch
+            self._pitch_baseline = self._trimmed_mean(values=self._pitch_calib_values, trim=trim_ratio)
+
+            # Mediana Yaw
+            self._yaw_baseline = self._trimmed_mean(values=self._yaw_calib_values, trim=trim_ratio)
+
+            # Mediana Roll
+            self._roll_baseline = self._trimmed_mean(values=self._roll_calib_values, trim=trim_ratio)
+
+        self._sx_ear_calib_values = []
+        self._dx_ear_calib_values = []
+        self._pitch_calib_values = []
+        self._yaw_calib_values = []
+        self._roll_calib_values = []
 
         return {
-            "left_ear_threshold": self._base_left_ear_threshold,
-            "right_ear_threshold": self._base_right_ear_threshold,
+            "left_ear_threshold": self._base_sx_ear_threshold,
+            "right_ear_threshold": self._base_dx_ear_threshold,
+            "pitch_baseline": self._pitch_baseline,
+            "yaw_baseline": self._yaw_baseline,
+            "roll_baseline": self._roll_baseline
         }
 
     @override
@@ -220,24 +267,29 @@ class BlinksModule(Module):
         denominator: float = 2 * dist(P1, P4)
         EAR: float = numerator / denominator
 
+        frame_data
+
         return EAR
 
-    @override
-    def _actions_timed_FSM(self, frame_data: FrameData, action_ctx: ActionsContext) -> None:
-        # TODO: Aggiungere la sottrazione della penalità con il PnP
+    def _thresholds_optimization(self, frame_data: FrameData) -> None:
         # Aggiornamento soglia del frame corrente
-        self._current_left_ear_threshold = self._base_left_ear_threshold
-        self._current_right_ear_threshold = self._base_right_ear_threshold
+        self._current_left_ear_threshold = self._base_sx_ear_threshold
+        self._current_right_ear_threshold = self._base_dx_ear_threshold
 
         ### Applicazione della Media Mobile Esponenziale (EMA) all'EAR
         # al fine di ridurre il problema del jittering
+        # TODO: Questa merda è hardcoded, cambiare sta cosa e documentarla
         ear_ema_coefficient: float = 0.8
+
+        # EMA su Occhio sinistro
         if self._previous_left_ear is not None:
             self._post_ema_sx_ear = (ear_ema_coefficient * self._raw_sx_ear) + (
                 (1 - ear_ema_coefficient) * self._previous_left_ear
             )
         else:
             self._post_ema_sx_ear = self._raw_sx_ear
+
+        # EMA su Occhio destro
         if self._previous_right_ear is not None:
             self._post_ema_dx_ear = (ear_ema_coefficient * self._raw_dx_ear) + (
                 (1 - ear_ema_coefficient) * self._previous_right_ear
@@ -245,9 +297,17 @@ class BlinksModule(Module):
         else:
             self._post_ema_dx_ear = self._raw_dx_ear
 
+
+
+
+
+    @override
+    def _actions_timed_FSM(self, frame_data: FrameData, action_ctx: ActionsContext) -> None:
+        self._thresholds_optimization(frame_data=frame_data)
+
         ### Filtro di precisione
-        left_eye_ratio: float = self._post_ema_sx_ear / self._current_left_ear_threshold
-        right_eye_ratio: float = self._post_ema_dx_ear / self._current_right_ear_threshold
+        left_eye_ratio: float = self._final_sx_ear / self._current_left_ear_threshold
+        right_eye_ratio: float = self._final_dx_ear / self._current_right_ear_threshold
 
         is_left_eye_closed: bool = left_eye_ratio <= 1.0
         is_right_eye_closed: bool = right_eye_ratio <= 1.0
@@ -297,5 +357,5 @@ class BlinksModule(Module):
             else:
                 self._last_state_timestamp_ms = None
 
-        self._previous_left_ear = self._post_ema_sx_ear
-        self._previous_right_ear = self._post_ema_dx_ear
+        self._previous_left_ear = self._final_sx_ear
+        self._previous_right_ear = self._final_dx_ear
