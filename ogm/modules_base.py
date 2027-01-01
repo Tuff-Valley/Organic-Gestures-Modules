@@ -29,7 +29,7 @@ from mediapipe.tasks.python.components.containers.landmark import NormalizedLand
 
 from ogm.actions import ActionsContext
 
-from .frame_data import FrameData
+from .frame_graph import FrameGraph
 
 log: logging.Logger = logging.getLogger(f"OGM.{__name__}")
 
@@ -57,7 +57,7 @@ class Module(ABC):
             self._running_status = False
 
     @abstractmethod
-    def _frame_processing(self, frame_data: FrameData) -> None:
+    def _frame_processing(self, frame_graph: FrameGraph) -> None:
         pass
 
     @abstractmethod
@@ -79,7 +79,7 @@ class Module(ABC):
         pass
 
     @abstractmethod
-    def _calibration(self, frame_data: FrameData) -> None:
+    def _calibration(self, frame_graph: FrameGraph) -> None:
         pass
 
     @abstractmethod
@@ -87,5 +87,5 @@ class Module(ABC):
         pass
 
     @abstractmethod
-    def _actions_timed_FSM(self, frame_data: FrameData, action_ctx: ActionsContext) -> None:
+    def _actions_timed_FSM(self, frame_graph: FrameGraph, action_ctx: ActionsContext) -> None:
         pass
