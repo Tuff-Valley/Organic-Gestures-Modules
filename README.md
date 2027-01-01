@@ -2,22 +2,16 @@
 
 **OGM** is a Python API that allows the implementation of highly customizable hands and facial gestures.
 
-Currently, OGM supports only blinking gestures. These are fully customizable, allowing the API user to build potentially infinite combinations of actions (RAM permitting).
+**Currently, OGM supports only blinking gestures.** These are fully customizable, allowing the API user to build potentially infinite combinations of actions (RAM permitting).
 
 ---
 
 ## Installation
 If you download this repository, navigate inside and run:
-
-```bash
-pip install .
-```
-
-Alternatively you can install the last stable release:
+With this command you can download the last stable release:
 ```bash
 pip install ogm-vision
 ```
-
 
 ---
 
@@ -157,16 +151,10 @@ For full copyright notices and third-party attribution, please refer to the **[N
 ## Development Roadmap
 The roadmap I have set for the development of this API is:
 
-#### OGM v0.2.0:
-1. Brainstorm how to restructure the API architecture to support the creation of other facial modules.
-2. Rewrite the API architecture.
-
-#### OGM v0.2.1
-- Add the feature of disabling or enabling single modules both at runtime and not without closing their engine thread.
-
 #### OGM v0.2.2:
-- Rework entirely the current face orientation calculations with the implementation of the PnP algorithm (Perspective-n-Point).
-- Add local telemetry (for tests only).
+1. Rework entirely the current face orientation calculations with the implementation of the PnP algorithm (Perspective-n-Point).
+2. Add local telemetry (for tests only).
+3. Add unit tests for the blink module.
 
 #### OGM v0.2.3:
 - Perform checks and tests on potential false positives with `BOTH` actions, since the two eyes close and reopen at slightly different milliseconds, in order to evaluate updating the state machine in `BlinksModule._actions_timed_FSM`, and in case: update the FSM.
@@ -193,7 +181,7 @@ The roadmap I have set for the development of this API is:
 - Add the `GEMINI.md`, `CLAUDE.md`, and `AGENTS.md` files as symlinks to a `.rules` file with precise instructions on the style and direction to adopt for development with the contribution of AI agents.
 
 #### Future versions:
-- Rewriting the core API in C++ and Rust (?)
+- Rewriting the core API in Rust (?)
 
 ---
 
