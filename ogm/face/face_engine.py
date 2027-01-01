@@ -26,6 +26,7 @@ import math
 import os
 import time
 from collections.abc import Callable
+from typing import cast
 
 import cv2 as cv
 import mediapipe as mp
@@ -38,9 +39,10 @@ from mediapipe.tasks.python.vision.face_landmarker import (
     FaceLandmarkerResult,
 )
 
+from .._utils import trimmed_mean
 from ..actions import ActionsContext
 from ..camera_config import CameraConfig
-from ..frame_data import FrameData
+from ..frame_graph import FaceBlendshapes, FrameGraph
 from ..modules_base import Module
 
 log: logging.Logger = logging.getLogger(f"OGM.{__name__}")
@@ -61,7 +63,7 @@ class FaceLandmarksDetection:
         self._modules: list[Module] = modules
 
 
-        self.frame_data: FrameData | None = None
+        self.frame_graph: FrameGraph | None = None
         self.action_ctx: ActionsContext | None = None
 
         # Percorso file del model bundle
@@ -79,6 +81,17 @@ class FaceLandmarksDetection:
         self._is_calibrating: bool = False
         self._calib_start_time: int | None = None
         self.on_calibration: Callable[[dict[str, dict[str, float]]], None] | None = None
+
+        # Variabili per la mediana di calibrazione di Pitch, Yaw e Roll
+        self._pitch_calib_values: list[float] = []
+        self._yaw_calib_values: list[float] = []
+        self._roll_calib_values: list[float] = []
+
+        self._pitch_baseline: float = 0.0
+        self._yaw_baseline: float = 0.0
+        self._roll_baseline: float = 0.0
+
+        self._calib_counter: int = 0
 
 
     def _frame_formattation(self, rgb: MatLike) -> None:
@@ -139,10 +152,10 @@ class FaceLandmarksDetection:
         facial_matrix = result.facial_transformation_matrixes[0]
 
         # pnp00 = float(facial_matrix[0, 0])
-        pnp01 = float(facial_matrix[0, 1])
+        # pnp01 = float(facial_matrix[0, 1])
         pnp02 = float(facial_matrix[0, 2])
 
-        # pnp10 = float(facial_matrix[1, 0])
+        pnp10 = float(facial_matrix[1, 0])
         pnp11 = float(facial_matrix[1, 1])
         pnp12 = float(facial_matrix[1, 2])
 
@@ -154,47 +167,83 @@ class FaceLandmarksDetection:
         pnp13 = float(facial_matrix[1, 3])
         pnp23 = float(facial_matrix[2, 3])
 
-        # Salvataggio dei 52 valori blendshape facciali ottenuti da una rete neurale di mediapipe
-        # TODO: face_blendshapes = result.face_blendshapes[0]
+        raw_pitch: float = math.degrees(math.atan2(-pnp12, math.hypot(pnp02, pnp22)))
+        raw_yaw: float = math.degrees(math.atan2(pnp02, pnp22))
+        raw_roll: float = math.degrees(math.atan2(pnp10, pnp11))
 
-        self.frame_data = FrameData(
+        # Salvataggio dei 52 valori blendshape facciali ottenuti da una rete neurale di mediapipe
+        face_blendshapes: dict[str, float] = {}
+        for blendshape in result.face_blendshapes[0]:
+            face_blendshapes[blendshape.category_name] = blendshape.score
+
+        self.frame_graph = FrameGraph(
             landmarks = face_landmarks,
             frame_height = height,
             frame_width = width,
             timestamp_ms = timestamp_ms,
 
-            face_pitch = math.degrees(math.atan2(-pnp12, math.hypot(pnp02, pnp22))),
-            face_yaw = math.degrees(math.atan2(pnp02, pnp22)),
-            face_roll = math.degrees(math.atan2(pnp01, pnp11)),
+            delta_face_pitch = raw_pitch - self._pitch_baseline,
+            delta_face_yaw = raw_yaw - self._yaw_baseline,
+            delta_face_roll = raw_roll - self._roll_baseline,
             face_translation_x = pnp03,
             face_translation_y = pnp13,
-            face_translation_z = pnp23
+            face_translation_z = pnp23,
+
+            # Doppio cast via `object` necessario in modalità strict (PEP 589): `dict[str, float]` e
+            # `TypedDict` non si sovrappongono, quindi `cast(FaceBlendshapes, raw_bs)` darebbe errore.
+            # A runtime `cast` è un no-op: serve solo a garantire lo schema all'LSP nei moduli a valle.
+            face_blendshapes = cast(FaceBlendshapes, cast(object, face_blendshapes))
         )
 
-        if self._is_calibrating and self._calib_start_time is None:
-            self._calib_start_time = timestamp_ms
-            log.info(
-                "Inizio calibrazione: Guarda la telecamera con espressione neutra per 3 secondi.\n"
-            )
+        if self._is_calibrating:
+            if self._calib_start_time is None:
+                self._calib_start_time = timestamp_ms
+                log.info(
+                    "Inizio calibrazione: Guarda la telecamera con espressione neutra per 3 secondi.\n"
+                )
+
+            # Raccolta per la mediana troncata di calibrazione facciale
+            self._pitch_calib_values.append(raw_pitch)
+            self._yaw_calib_values.append(raw_yaw)
+            self._roll_calib_values.append(raw_roll)
+            self._calib_counter += 1
 
         for module in self._modules:
             if module.get_running_status() is False:
                 continue
-            module._frame_processing(self.frame_data)    # pyright: ignore[reportPrivateUsage]
+            module._frame_processing(self.frame_graph)    # pyright: ignore[reportPrivateUsage]
 
             if self._is_calibrating:
-                module._calibration(self.frame_data)    # pyright: ignore[reportPrivateUsage]
+                # Raccolte per le mediane troncate di calibrazione di ogni modulo
+                module._calibration(self.frame_graph)    # pyright: ignore[reportPrivateUsage]
             else:
                 module._actions_timed_FSM(    # pyright: ignore[reportPrivateUsage]
-                    frame_data=self.frame_data,
+                    frame_graph=self.frame_graph,
                     action_ctx=self.action_ctx
                 )
 
         if self._is_calibrating and self._calib_start_time is not None:
             time_elapsed: int = timestamp_ms - self._calib_start_time
 
-            if time_elapsed >= 3000:
-                calibration_data: dict[str, dict[str, float]] = {}
+            # Al termine dei 3 secondi di calibrazione...
+            if time_elapsed >= 3000 and self._calib_counter > 0:
+                # Mediana troncata per i dati facciali universali
+                self._pitch_baseline = trimmed_mean(values=self._pitch_calib_values)
+                self._yaw_baseline = trimmed_mean(values=self._yaw_calib_values)
+                self._roll_baseline = trimmed_mean(values=self._roll_calib_values)
+                # Reset delle liste raccoglitrici di calibrazione
+                self._pitch_calib_values = []
+                self._yaw_calib_values = []
+                self._roll_calib_values = []
+                self._calib_counter = 0
+
+                calibration_data: dict[str, dict[str, float]] = {
+                    "face_engine": {
+                        "pitch_baseline": self._pitch_baseline,
+                        "yaw_baseline": self._yaw_baseline,
+                        "roll_baseline": self._roll_baseline
+                    }
+                }
                 for module in self._modules:
                     if module.get_running_status() is False:
                         continue
